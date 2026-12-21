@@ -34,14 +34,14 @@ let stream=null,active=false,finished=false,sent=false,timeoutAt=Date.now()+2100
 const setStatus=(text,type='')=>{$('status').textContent=text;$('status').className='status '+type;};
 function validOrigin(s){try{const u=new URL(s);return u.protocol==='https:'&&u.origin===s&&(u.hostname==='script.google.com'||u.hostname==='script.googleusercontent.com'||u.hostname.endsWith('-script.googleusercontent.com'));}catch(e){return false;}}
 function stopCamera(){if(stream){stream.getTracks().forEach(t=>t.stop());stream=null;}$('video').srcObject=null;$('overlay').classList.remove('good');}
-window.addEventListener('pagehide',stopCamera);
+window.addEventListener('pagehide',()=>{active=false;if(cancelGPS)cancelGPS();stopCamera();});
 function post(data){if(!peer||peer.closed)throw Error('ไม่พบหน้าระบบหลัก กรุณากลับไปเปิดการสแกนใหม่');peer.postMessage({kind:'BG_SCAN_RESULT',nonce,mode,...data},origin);sent=true;active=false;stopCamera();show('start',false);setStatus('ส่งผลแล้ว กำลังรอการตรวจสอบจาก Apps Script…');ackTimer=setTimeout(()=>{setStatus('ยังไม่ได้รับการยืนยัน อย่าถือว่าลงเวลาสำเร็จ กรุณากลับไปตรวจประวัติในระบบหลัก','warn');},25000);}
 window.addEventListener('message',e=>{
  if(e.origin!==origin||e.source!==peer||e.data?.kind!=='BG_SCAN_ACK'||e.data?.nonce!==nonce||!sent)return;
  clearTimeout(ackTimer);finished=true;setStatus(e.data.message||'ได้รับผลแล้ว',e.data.ok?'good':'bad');$('cancel').textContent='ปิดหน้าต่าง';
  if(e.data.ok){$('title').textContent='ตรวจสอบสำเร็จ';if(!embedded)setTimeout(()=>window.close(),1600);}else $('title').textContent='ไม่ผ่านการตรวจสอบ';
 });
-function cancel(){active=false;stopCamera();if(!sent&&!finished&&validOrigin(origin)&&peer)try{peer.postMessage({kind:'BG_SCAN_RESULT',nonce,mode,error:'ยกเลิกการสแกน'},origin);}catch(e){}if(!embedded)window.close();setStatus('ปิดหน้านี้แล้วกลับสู่ระบบหลัก');}
+function cancel(){active=false;if(cancelGPS)cancelGPS();stopCamera();if(!sent&&!finished&&validOrigin(origin)&&peer)try{peer.postMessage({kind:'BG_SCAN_RESULT',nonce,mode,error:'ยกเลิกการสแกน'},origin);}catch(e){}if(!embedded)window.close();setStatus('ปิดหน้านี้แล้วกลับสู่ระบบหลัก');}
 $('cancel').onclick=cancel;
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
 function assertActive(){if(!active||Date.now()>timeoutAt)throw Error('หมดเวลาสแกน กรุณาปิดแล้วเริ่มสแกนใหม่จากระบบหลัก');}
@@ -60,7 +60,24 @@ async function openCamera(){
  stream=opened;$('video').srcObject=stream;await $('video').play();
  show('placeholder',false);
 }
-function getLocation(){return new Promise((resolve,reject)=>{if(!navigator.geolocation)return reject(Error('ไม่รองรับ GPS'));let best=null,watch,timer,done=false;const finish=e=>{if(done)return;done=true;clearTimeout(timer);if(watch!==undefined)navigator.geolocation.clearWatch(watch);if(e)reject(e);else if(best)resolve(best);else reject(Error('ไม่พบ GPS'));};timer=setTimeout(()=>finish(),30000);watch=navigator.geolocation.watchPosition(p=>{const x={lat:p.coords.latitude,lng:p.coords.longitude,accuracy:p.coords.accuracy,timestamp:p.timestamp};if(!best||x.accuracy<best.accuracy)best=x;setStatus('GPS ± '+Math.round(best.accuracy)+' เมตร');if(best.accuracy<=10)finish();},e=>{if(e.code===1)finish(Error('ไม่ได้รับอนุญาต GPS'));},{enableHighAccuracy:true,maximumAge:0,timeout:10000});});}
+let cancelGPS=null;
+function getLocation(){
+ return new Promise((resolve,reject)=>{
+  if(!navigator.geolocation)return reject(Error('ไม่รองรับ GPS'));
+  let best=null,watch,timer,done=false;
+  const finish=(error,point)=>{if(done)return;done=true;clearTimeout(timer);if(watch!==undefined)navigator.geolocation.clearWatch(watch);cancelGPS=null;if(error)reject(error);else resolve(point);};
+  cancelGPS=()=>finish(Error('ยกเลิกการตรวจสอบ GPS'));
+  timer=setTimeout(()=>{let detail=best?'GPS ± '+Math.round(best.accuracy)+' เมตร':'ไม่พบตำแหน่ง';if(best&&mode==='punch'){try{checkZone(best);}catch(e){detail=e.message;}}finish(Error(detail+' — ไม่ผ่านภายใน 8 วินาที กรุณาไปพื้นที่โล่งแล้วลองใหม่'));},8000);
+  try{watch=navigator.geolocation.watchPosition(p=>{
+   if(done)return;
+   const x={lat:p.coords.latitude,lng:p.coords.longitude,accuracy:p.coords.accuracy,timestamp:p.timestamp};
+   if(!best||x.accuracy<best.accuracy)best=x;
+   setStatus('กำลังตรวจ GPS ± '+Math.round(best.accuracy)+' เมตร (สูงสุด 8 วินาที)');
+   if(mode==='punch'){try{checkZone(x);}catch(e){return;}}
+   finish(null,x);
+  },e=>{if(e.code===1)finish(Error('ไม่ได้รับอนุญาต GPS'));},{enableHighAccuracy:true,maximumAge:0,timeout:8000});if(done&&watch!==undefined)navigator.geolocation.clearWatch(watch);}catch(e){finish(e);}
+ });
+}
 function checkZone(p){const a=Number(params.get('lat')),b=Number(params.get('lng')),r=Number(params.get('radius')),acc=Number(params.get('accuracy')),rad=x=>x*Math.PI/180;const h=Math.sin(rad(p.lat-a)/2)**2+Math.cos(rad(a))*Math.cos(rad(p.lat))*Math.sin(rad(p.lng-b)/2)**2;const d=6371000*2*Math.asin(Math.min(1,Math.sqrt(h)));if(!(r>0&&acc>0&&p.accuracy<=acc&&d+p.accuracy<=r))throw Error('GPS ไม่ผ่าน: ห่าง '+Math.round(d)+' ม. ± '+Math.round(p.accuracy)+' ม.');}
 function options(){return new faceapi.TinyFaceDetectorOptions({inputSize:320,scoreThreshold:0.55});}
 async function face(withDescriptor){
@@ -110,14 +127,15 @@ async function start(){
   if(mode==='location'){
    setStatus('กำลังขอพิกัด GPS กรุณาอนุญาตตำแหน่ง');const location=await getLocation();assertActive();post({location});return;
   }
-  if(mode==='punch'){setStatus('ตรวจสอบ GPS ก่อนเปิดกล้อง');checkZone(await getLocation());assertActive();}
+  let punchLocation=null;
+  if(mode==='punch'){setStatus('ตรวจสอบ GPS ก่อนเปิดกล้อง (สูงสุด 8 วินาที)');punchLocation=await getLocation();checkZone(punchLocation);assertActive();}
    show('steps',true);show('cameraStage',true);
   // Camera permission requested directly from the start button; model loading runs concurrently.
   await Promise.all([openCamera(),loadLibrary()]);assertActive();progress(1);
   await movement();progress(2);
   const descriptors=await samples(mode==='enroll'?3:1);progress(3);
   stopCamera();
-  if(mode==='punch'){setStatus('กำลังตรวจตำแหน่ง GPS…');const location=await getLocation();checkZone(location);assertActive();post({challenge,motionPassed:true,samples:descriptors,location});}
+  if(mode==='punch'){if(Date.now()-punchLocation.timestamp>40000){setStatus('พิกัดเดิมใกล้หมดอายุ กำลังตรวจ GPS ใหม่');punchLocation=await getLocation();}checkZone(punchLocation);assertActive();post({challenge,motionPassed:true,samples:descriptors,location:punchLocation});}
   else post({challenge,motionPassed:true,samples:descriptors});
  }catch(error){
   active=false;stopCamera();
