@@ -33,7 +33,7 @@ const libraryUrl='https://cdn.jsdelivr.net/npm/face-api.js@0.22.2/dist/face-api.
 let stream=null,active=false,finished=false,sent=false,timeoutAt=Date.now()+210000,ackTimer=null;
 const setStatus=(text,type='')=>{$('status').textContent=text;$('status').className='status '+type;};
 function validOrigin(s){try{const u=new URL(s);return u.protocol==='https:'&&u.origin===s&&(u.hostname==='script.google.com'||u.hostname==='script.googleusercontent.com'||u.hostname.endsWith('-script.googleusercontent.com'));}catch(e){return false;}}
-function stopCamera(){if(stream){stream.getTracks().forEach(t=>t.stop());stream=null;}$('video').srcObject=null;$('overlay').classList.remove('good');}
+function stopCamera(){if(stream){stream.getTracks().forEach(t=>t.stop());stream=null;}$('video').srcObject=null;show('placeholder',true);$('overlay').classList.remove('good');}
 window.addEventListener('pagehide',()=>{active=false;if(cancelGPS)cancelGPS();stopCamera();});
 function post(data){if(!peer||peer.closed)throw Error('ไม่พบหน้าระบบหลัก กรุณากลับไปเปิดการสแกนใหม่');peer.postMessage({kind:'BG_SCAN_RESULT',nonce,mode,...data},origin);sent=true;active=false;stopCamera();show('start',false);setStatus('ส่งผลแล้ว กำลังรอการตรวจสอบจาก Apps Script…');ackTimer=setTimeout(()=>{setStatus('ยังไม่ได้รับการยืนยัน อย่าถือว่าลงเวลาสำเร็จ กรุณากลับไปตรวจประวัติในระบบหลัก','warn');},25000);}
 window.addEventListener('message',e=>{
@@ -41,15 +41,15 @@ window.addEventListener('message',e=>{
  clearTimeout(ackTimer);finished=true;setStatus(e.data.message||'ได้รับผลแล้ว',e.data.ok?'good':'bad');$('cancel').textContent='ปิดหน้าต่าง';
  if(e.data.ok){$('title').textContent='ตรวจสอบสำเร็จ';if(!embedded)setTimeout(()=>window.close(),1600);}else $('title').textContent='ไม่ผ่านการตรวจสอบ';
 });
-function cancel(){active=false;if(cancelGPS)cancelGPS();stopCamera();if(!sent&&!finished&&validOrigin(origin)&&peer)try{peer.postMessage({kind:'BG_SCAN_RESULT',nonce,mode,error:'ยกเลิกการสแกน'},origin);}catch(e){}if(!embedded)window.close();setStatus('ปิดหน้านี้แล้วกลับสู่ระบบหลัก');}
+function cancel(){finished=true;active=false;if(cancelGPS)cancelGPS();stopCamera();if(!sent&&validOrigin(origin)&&peer)try{peer.postMessage({kind:'BG_SCAN_RESULT',nonce,mode,error:'ยกเลิกการสแกน'},origin);}catch(e){}if(!embedded)window.close();setStatus('ปิดหน้านี้แล้วกลับสู่ระบบหลัก');}
 $('cancel').onclick=cancel;
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
 function assertActive(){if(!active||Date.now()>timeoutAt)throw Error('หมดเวลาสแกน กรุณาปิดแล้วเริ่มสแกนใหม่จากระบบหลัก');}
 function progress(n){$('steps').querySelectorAll('i').forEach((e,i)=>e.classList.toggle('done',i<n));}
 async function loadLibrary(){
- if(window.faceapi)return;
+ if(window.faceapi && faceapi.nets.tinyFaceDetector.isLoaded && faceapi.nets.faceLandmark68Net.isLoaded && faceapi.nets.faceRecognitionNet.isLoaded)return;
  setStatus('กำลังโหลดระบบตรวจสอบใบหน้า…');
- await new Promise((resolve,reject)=>{const s=document.createElement('script');s.src=libraryUrl;s.onload=resolve;s.onerror=()=>reject(Error('โหลดไลบรารีตรวจสอบใบหน้าไม่สำเร็จ ตรวจสอบอินเทอร์เน็ต'));document.head.appendChild(s);});
+ if(!window.faceapi) await new Promise((resolve,reject)=>{const s=document.createElement('script');s.src=libraryUrl;s.onload=resolve;s.onerror=()=>reject(Error('โหลดไลบรารีตรวจสอบใบหน้าไม่สำเร็จ ตรวจสอบอินเทอร์เน็ต'));document.head.appendChild(s);});
  await Promise.all([faceapi.nets.tinyFaceDetector.loadFromUri(modelUrl),faceapi.nets.faceLandmark68Net.loadFromUri(modelUrl),faceapi.nets.faceRecognitionNet.loadFromUri(modelUrl)]);
 }
 async function openCamera(){
@@ -122,7 +122,7 @@ async function samples(n){
  if(out.length!==n)throw Error('เก็บข้อมูลใบหน้าไม่ครบ กรุณาลองใหม่');return out;
 }
 async function start(){
- if(active||sent)return;active=true;$('start').disabled=true;show('start',false);
+ if(active||sent||finished)return;active=true;progress(0);$('start').disabled=true;show('start',false);
  try{
   if(mode==='location'){
    setStatus('กำลังขอพิกัด GPS กรุณาอนุญาตตำแหน่ง');const location=await getLocation();assertActive();post({location});return;
@@ -131,7 +131,7 @@ async function start(){
   if(mode==='punch'){setStatus('ตรวจสอบ GPS ก่อนเปิดกล้อง (สูงสุด 8 วินาที)');punchLocation=await getLocation();checkZone(punchLocation);assertActive();}
    show('steps',true);show('cameraStage',true);
   // Camera permission requested directly from the start button; model loading runs concurrently.
-  await Promise.all([openCamera(),loadLibrary()]);assertActive();progress(1);
+  await openCamera();await loadLibrary();assertActive();progress(1);
   await movement();progress(2);
   const descriptors=await samples(mode==='enroll'?3:1);progress(3);
   stopCamera();
@@ -139,10 +139,12 @@ async function start(){
   else post({challenge,motionPassed:true,samples:descriptors});
  }catch(error){
   active=false;stopCamera();
-  if(error.name==='NotAllowedError')setStatus('ไม่ได้รับอนุญาตให้ใช้กล้อง ตรวจสอบสิทธิ์กล้องในเบราว์เซอร์ แล้วกลับไปลองใหม่','bad');
-  else if(error.name==='NotFoundError')setStatus('ไม่พบกล้องในอุปกรณ์','bad');
+  if(error.name==='NotAllowedError'){const policy=document.permissionsPolicy||document.featurePolicy;const blocked=policy&&policy.allowsFeature&&!policy.allowsFeature('camera');setStatus(blocked?'หน้านี้ถูกจำกัดสิทธิ์กล้องโดย iframe กรุณาเลือกเปิดหน้าสแกนแยก':'ไม่ได้รับอนุญาตให้ใช้กล้อง กรุณาเปิดสิทธิ์กล้องในเบราว์เซอร์ แล้วกดลองใหม่ หากยังไม่ได้ให้เปิดหน้าสแกนแยก','bad');}
+  else if(error.name==='NotReadableError')setStatus('กล้องอาจถูกใช้งานโดยโปรแกรมอื่น กรุณาปิดโปรแกรมนั้นแล้วลองใหม่','bad');
+   else if(error.name==='NotFoundError')setStatus('ไม่พบกล้องในอุปกรณ์','bad');
   else setStatus(error.message||'ไม่สามารถสแกนได้','bad');
-  $('cancel').textContent='ปิดหน้าต่าง แล้วลองใหม่จากระบบหลัก';
+  $('cancel').textContent='ยกเลิก / ปิดหน้าต่าง';
+   if(!finished&&!sent&&Date.now()<timeoutAt){$('start').disabled=false;$('start').textContent='ลองสแกนใหม่';show('start',true);}
  }
 }
 $('start').onclick=start;
