@@ -91,32 +91,39 @@ async function face(withDescriptor){
  $('overlay').classList.add('good');return {face:x};
 }
 const dist=(a,b)=>Math.hypot(a.x-b.x,a.y-b.y);
-function eyeRatio(p){return (dist(p[1],p[5])+dist(p[2],p[4]))/(2*Math.max(1,dist(p[0],p[3])));}
 function midpoint(a){return a.reduce((s,p)=>({x:s.x+p.x/a.length,y:s.y+p.y/a.length}),{x:0,y:0});}
-function metrics(l){const left=l.getLeftEye(),right=l.getRightEye(),a=midpoint(left),b=midpoint(right),nose=l.getNose()[3];return {eye:(eyeRatio(left)+eyeRatio(right))/2,yaw:(nose.x-(a.x+b.x)/2)/Math.max(1,dist(a,b))};}
+function metrics(l){const a=midpoint(l.getLeftEye()),b=midpoint(l.getRightEye()),nose=l.getNose()[3];return {yaw:(nose.x-(a.x+b.x)/2)/Math.max(1,dist(a,b))};}
 async function movement(){
- // Lightweight motion challenge: not proof against replay, masks, virtual cameras or deepfakes.
- const until=Math.min(timeoutAt,Date.now()+45000);let baseline=[],base=null,changed=false;
- while(Date.now()<until){assertActive();const r=await face(false);if(r.error){setStatus(r.error,'warn');baseline=[];base=null;changed=false;await sleep(180);continue;}
-  const m=metrics(r.face.landmarks);
-  if(!base){setStatus('มองตรงเข้ากล้อง ลืมตาตามปกติ และอยู่นิ่งสักครู่');baseline.push(m);if(baseline.length>=5){base={eye:baseline.reduce((s,x)=>s+x.eye,0)/baseline.length,yaw:baseline.reduce((s,x)=>s+x.yaw,0)/baseline.length};if(base.eye<0.14){base=null;baseline=[];}}}
-  else if(challenge==='blink'){
-   setStatus(changed?'ลืมตาและมองตรงอีกครั้ง':'หลับตาช้า ๆ แล้วลืมตา');
-   if(m.eye<base.eye*0.65)changed=true;
-   if(changed&&m.eye>base.eye*0.85)return true;
+ // Lightweight motion check, not proof against replay or virtual cameras.
+ // Preserve the server-issued challenge token for protocol compatibility.
+ const until=Math.min(timeoutAt,Date.now()+45000);
+ const prompts=['1/4 มองตรงเข้ากล้อง','2/4 หันหน้าไปทางซ้ายเล็กน้อย','3/4 หันหน้าไปทางขวาเล็กน้อย','4/4 กลับมามองตรงเข้ากล้อง'];
+ let stage=0,stable=0,baseline=[],base=0;
+ while(Date.now()<until){
+  assertActive();setStatus(prompts[stage]);
+  const r=await face(false);
+  if(r.error){setStatus(r.error,'warn');stage=0;stable=0;baseline=[];await sleep(180);continue;}
+  const yaw=metrics(r.face.landmarks).yaw;
+  if(stage===0){
+   if(Math.abs(yaw)<=0.15){baseline.push(yaw);if(baseline.length>=3){base=baseline.reduce((a,b)=>a+b,0)/baseline.length;stage=1;stable=0;}}
+   else baseline=[];
   }else{
-   setStatus(changed?'หันกลับมามองตรง':'หันหน้าไปด้านใดด้านหนึ่งเล็กน้อย');
-   if(Math.abs(m.yaw-base.yaw)>0.16)changed=true;
-   if(changed&&Math.abs(m.yaw-base.yaw)<0.08)return true;
+   const delta=yaw-base;
+   // Raw front camera coordinates: user's left is positive x.
+   const passed=stage===1?delta>=0.13:stage===2?delta<=-0.13:Math.abs(delta)<=0.08;
+   stable=passed?stable+1:0;
+   if(stable>=2){stage++;stable=0;if(stage===4)return true;}
   }
   await sleep(130);
  }
- throw Error('ไม่ผ่านการตรวจสอบการเคลื่อนไหว กรุณาเริ่มใหม่');
+ throw Error('ตรวจสอบการหันหน้าไม่ครบ กรุณาลองใหม่');
 }
+
 async function samples(n){
  const out=[];const until=Math.min(timeoutAt,Date.now()+35000);
  while(out.length<n&&Date.now()<until){assertActive();setStatus('มองตรงเข้ากล้อง กำลังอ่านใบหน้า '+(out.length+1)+' / '+n);
   const a=await face(true);if(a.error){setStatus(a.error,'warn');await sleep(250);continue;}
+  if(Math.abs(metrics(a.face.landmarks).yaw)>0.15){setStatus('กรุณามองตรงเข้ากล้อง','warn');await sleep(250);continue;}
   out.push(Array.from(a.face.descriptor));if(out.length<n)await sleep(850);
  }
  if(out.length!==n)throw Error('เก็บข้อมูลใบหน้าไม่ครบ กรุณาลองใหม่');return out;
