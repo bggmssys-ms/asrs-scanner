@@ -1,0 +1,108 @@
+<!doctype html>
+<html lang="th">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="referrer" content="no-referrer">
+<title>ASRS | สแกนสินค้า</title>
+<style>
+:root{color-scheme:dark;font-family:system-ui,sans-serif;background:#101827;color:#f1f5f9}
+*{box-sizing:border-box}body{margin:0;padding:24px 16px max(24px,env(safe-area-inset-bottom));}main{max-width:520px;margin:auto}h1{font-size:24px;margin:4px 0 8px}p{font-size:14px;line-height:1.6;color:#b3c2d8;margin:8px 0 14px}
+.card{background:#192638;border:1px solid #334155;border-radius:18px;padding:16px;margin-top:16px}#reader{width:100%;min-height:150px;border-radius:12px;overflow:hidden;background:#0c1421}
+button,.filelabel{background:#2563eb;border:0;border-radius:12px;color:white;padding:14px 16px;font-size:16px;font-weight:650;cursor:pointer;text-align:center;display:block;width:100%}button:disabled{opacity:.45;cursor:not-allowed}
+.secondary{background:#26374d;border:1px solid #475569}button+button,.filelabel+button{margin-top:10px}input[type=text]{width:100%;border:1px solid #50617a;border-radius:12px;background:#101827;color:#e2e8f0;padding:12px;font-size:16px;margin:10px 0}input[type=file]{display:none}.hidden{display:none!important}#status{min-height:43px}#reader video{object-fit:contain}
+</style>
+</head>
+<body><main>
+<p>BG Garage · ASRS</p><h1>สแกนสินค้า</h1><p>ใช้กล้องหลังเล็งไปที่ QR Code หรือบาร์โค้ดบนฉลากสินค้า ไม่มีการบันทึกการเบิกจากหน้านี้</p>
+<section class="card">
+<div id="reader" aria-label="ภาพจากกล้อง"></div>
+<p id="status" role="status" aria-live="polite">กดเปิดกล้องเพื่อเริ่มสแกน</p>
+<button id="start" type="button">เปิดกล้องหลัง</button>
+<button id="stop" class="secondary hidden" type="button">หยุดกล้อง</button>
+<label class="filelabel secondary" style="margin-top:10px" for="imagefile">เลือกรูปฉลากจากโทรศัพท์</label>
+<input type="file" id="imagefile" accept="image/*">
+</section>
+<section class="card" id="result">
+<label for="code">รหัสที่อ่านได้ / กรอกเอง</label>
+<input type="text" id="code" autocomplete="off" maxlength="512" placeholder="INV-001 หรือบาร์โค้ดสินค้า">
+<button id="send" type="button" disabled>ส่งรหัสกลับ ASRS</button>
+<button id="copy" class="secondary" type="button" disabled>คัดลอกรหัส</button>
+<button id="back" class="secondary" type="button">กลับไปยัง ASRS</button>
+<p id="delivery" aria-live="polite">ถ้าส่งกลับไม่ได้ ให้คัดลอกรหัส แล้วกลับไปวางในช่องค้นหาของ ASRS</p>
+</section></main>
+<script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js"></script>
+<script>
+const $=id=>document.getElementById(id);
+const params=new URLSearchParams(location.hash.slice(1));
+const nonce=params.get('nonce')||'';
+let target='';
+try{const u=new URL(params.get('origin'));if(u.protocol==='https:'&&(u.hostname==='script.google.com'||u.hostname.endsWith('.googleusercontent.com')))target=u.origin;}catch(e){}
+let scanner=null,active=false,busy=false,hits=false,ackTimer;
+const status=s=>{$('status').textContent=s;};
+function sync(){ $('start').disabled=busy||active;$('stop').classList.toggle('hidden',!active);$('imagefile').disabled=busy;$('send').disabled=!$('code').value.trim();$('copy').disabled=!$('code').value.trim(); }
+function ensure(){
+ if(!window.Html5Qrcode)throw Error('โหลดตัวอ่านรหัสไม่สำเร็จ กรุณาตรวจอินเทอร์เน็ต หรือกรอกรหัสด้วยตนเอง');
+ if(!scanner){
+  const f=window.Html5QrcodeSupportedFormats;
+  const formats=f?[f.QR_CODE,f.CODE_128,f.CODE_39,f.CODE_93,f.EAN_13,f.EAN_8,f.UPC_A,f.UPC_E,f.ITF,f.DATA_MATRIX,f.PDF_417].filter(x=>typeof x==='number'):undefined;
+  scanner=new Html5Qrcode('reader',formats?.length?{formatsToSupport:formats,verbose:false}:{verbose:false});
+ }
+ return scanner;
+}
+async function stop(){
+ if(active){try{await scanner.stop();}catch(e){} active=false;}
+ try{scanner?.clear();}catch(e){}
+ sync();
+}
+function decoded(code){
+ if(hits||!String(code).trim())return;
+ hits=true;$('code').value=String(code).trim().slice(0,512);status('อ่านรหัสสำเร็จ ตรวจรหัสแล้วกดส่งกลับ ASRS');
+ sync();void stop();
+}
+$('start').onclick=async()=>{
+ if(busy||active)return;busy=true;hits=false;sync();status('กำลังขอสิทธิ์กล้อง…');
+ try{
+  if(!navigator.mediaDevices?.getUserMedia)throw Error('เบราว์เซอร์นี้ไม่รองรับกล้องบนหน้าเว็บ กรุณาใช้ Chrome หรือ Safari บน HTTPS');
+  const s=ensure();
+  await s.start({facingMode:'environment'},{fps:10},code=>{if(active)decoded(code);},()=>{});
+  active=true;status('เล็งกล้องให้เห็นรหัสชัดเจน');
+ }catch(e){status('เปิดกล้องไม่สำเร็จ: '+(e.message||String(e))+' — สามารถเลือกรูปฉลากหรือกรอกรหัสแทนได้');}
+ finally{busy=false;sync();}
+};
+$('stop').onclick=async()=>{await stop();status('หยุดกล้องแล้ว');};
+$('imagefile').onchange=async()=>{
+ const file=$('imagefile').files[0];if(!file||busy)return;
+ busy=true;hits=false;sync();
+ try{await stop();const code=await ensure().scanFile(file,true);decoded(code);}
+ catch(e){status('ไม่พบ QR หรือบาร์โค้ดในรูป กรุณาถ่ายใหม่ให้คมชัด หรือกรอกรหัสเอง');}
+ finally{busy=false;$('imagefile').value='';sync();}
+};
+$('code').oninput=sync;
+$('send').onclick=()=>{
+ const code=$('code').value.trim();if(!code)return;
+ if(!target||!window.opener||!/^[a-f0-9]{32}$/.test(nonce)){
+  $('delivery').textContent='ไม่พบแท็บต้นทาง กรุณาคัดลอกรหัสแล้วกลับไปวางใน ASRS';return;
+ }
+ clearTimeout(ackTimer);
+ try{
+  window.opener.postMessage({type:'ASRS_STOCK_SCAN18',nonce,code},target);
+  $('delivery').textContent='กำลังส่งรหัสกลับ…';
+  ackTimer=setTimeout(()=>{$('delivery').textContent='ยังไม่ได้รับการยืนยัน กรุณาคัดลอกรหัสแล้วกลับไปวางใน ASRS';},2500);
+ }catch(e){$('delivery').textContent='ส่งไม่ได้ กรุณาคัดลอกรหัสไปวางใน ASRS';}
+};
+window.addEventListener('message',e=>{
+ if(e.origin!==target||e.source!==window.opener||e.data?.type!=='ASRS_STOCK_ACK18'||e.data?.nonce!==nonce)return;
+ clearTimeout(ackTimer);$('delivery').textContent='ส่งรหัสสำเร็จแล้ว กลับไปที่แท็บ ASRS เพื่อเลือกรายการ';
+ try{window.close();}catch(e){}
+});
+$('copy').onclick=async()=>{
+ const code=$('code').value.trim();if(!code)return;
+ try{await navigator.clipboard.writeText(code);$('delivery').textContent='คัดลอกแล้ว กลับไปวางใน ASRS';}
+ catch(e){$('code').focus();$('code').select();$('delivery').textContent='เลือกรหัสแล้ว กดคัดลอกด้วยตนเอง';}
+};
+$('back').onclick=()=>{try{window.close();}catch(e){}$('delivery').textContent='หากแท็บไม่ปิด ให้สลับกลับไปที่แท็บ ASRS ด้วยตนเอง';};
+document.addEventListener('visibilitychange',()=>{if(document.hidden&&active)void stop();});
+window.addEventListener('pagehide',()=>{if(active)void stop();});
+sync();
+</script></body></html>
