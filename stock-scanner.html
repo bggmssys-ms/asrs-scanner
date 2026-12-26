@@ -37,10 +37,10 @@ const $=id=>document.getElementById(id);
 const params=new URLSearchParams(location.hash.slice(1));
 const nonce=params.get('nonce')||'';
 let target='';
-try{const u=new URL(params.get('origin'));if(u.protocol==='https:'&&(u.hostname==='script.google.com'||u.hostname.endsWith('.googleusercontent.com')))target=u.origin;}catch(e){}
-let scanner=null,active=false,busy=false,hits=false,ackTimer;
+try{const u=new URL(params.get('origin'));if(u.protocol==='https:'&&(u.hostname==='script.google.com'||u.hostname==='script.googleusercontent.com'||u.hostname.endsWith('-script.googleusercontent.com')))target=u.origin;}catch(e){}
+let scanner=null,active=false,busy=false,hits=false,ackTimer,closing=false,generation=0,sending=false;
 const status=s=>{$('status').textContent=s;};
-function sync(){ $('start').disabled=busy||active;$('stop').classList.toggle('hidden',!active);$('imagefile').disabled=busy;$('send').disabled=!$('code').value.trim();$('copy').disabled=!$('code').value.trim(); }
+function sync(){ $('start').disabled=busy||active;$('stop').classList.toggle('hidden',!active);$('imagefile').disabled=busy;$('send').disabled=sending||!$('code').value.trim();$('copy').disabled=!$('code').value.trim(); }
 function ensure(){
  if(!window.Html5Qrcode)throw Error('โหลดตัวอ่านรหัสไม่สำเร็จ กรุณาตรวจอินเทอร์เน็ต หรือกรอกรหัสด้วยตนเอง');
  if(!scanner){
@@ -57,16 +57,16 @@ async function stop(){
 }
 function decoded(code){
  if(hits||!String(code).trim())return;
- hits=true;$('code').value=String(code).trim().slice(0,512);status('อ่านรหัสสำเร็จ ตรวจรหัสแล้วกดส่งกลับ ASRS');
+ if(String(code).trim().length>512){status('รหัสยาวเกิน 512 ตัวอักษร กรุณาตรวจสอบฉลาก');return;}hits=true;$('code').value=String(code).trim();status('อ่านรหัสสำเร็จ ตรวจรหัสแล้วกดส่งกลับ ASRS');
  sync();void stop();
 }
 $('start').onclick=async()=>{
- if(busy||active)return;busy=true;hits=false;sync();status('กำลังขอสิทธิ์กล้อง…');
+ if(busy||active||closing)return;const attempt=++generation;busy=true;hits=false;sync();status('กำลังขอสิทธิ์กล้อง…');
  try{
   if(!navigator.mediaDevices?.getUserMedia)throw Error('เบราว์เซอร์นี้ไม่รองรับกล้องบนหน้าเว็บ กรุณาใช้ Chrome หรือ Safari บน HTTPS');
   const s=ensure();
-  await s.start({facingMode:'environment'},{fps:10},code=>{if(active)decoded(code);},()=>{});
-  active=true;status('เล็งกล้องให้เห็นรหัสชัดเจน');
+  await s.start({facingMode:'environment'},{fps:10},code=>{if(active&&attempt===generation&&!closing)decoded(code);},()=>{});
+  active=true;if(closing||attempt!==generation||document.hidden){await stop();return;}status('เล็งกล้องให้เห็นรหัสชัดเจน');
  }catch(e){status('เปิดกล้องไม่สำเร็จ: '+(e.message||String(e))+' — สามารถเลือกรูปฉลากหรือกรอกรหัสแทนได้');}
  finally{busy=false;sync();}
 };
@@ -80,16 +80,16 @@ $('imagefile').onchange=async()=>{
 };
 $('code').oninput=sync;
 $('send').onclick=()=>{
- const code=$('code').value.trim();if(!code)return;
+ const code=$('code').value.trim();if(!code||sending)return;
  if(!target||!window.opener||!/^[a-f0-9]{32}$/.test(nonce)){
   $('delivery').textContent='ไม่พบแท็บต้นทาง กรุณาคัดลอกรหัสแล้วกลับไปวางใน ASRS';return;
  }
- clearTimeout(ackTimer);
+ clearTimeout(ackTimer);sending=true;sync();
  try{
   window.opener.postMessage({type:'ASRS_STOCK_SCAN18',nonce,code},target);
   $('delivery').textContent='กำลังส่งรหัสกลับ…';
-  ackTimer=setTimeout(()=>{$('delivery').textContent='ยังไม่ได้รับการยืนยัน กรุณาคัดลอกรหัสแล้วกลับไปวางใน ASRS';},2500);
- }catch(e){$('delivery').textContent='ส่งไม่ได้ กรุณาคัดลอกรหัสไปวางใน ASRS';}
+  ackTimer=setTimeout(()=>{sending=false;sync();$('delivery').textContent='ยังไม่ได้รับการยืนยัน กรุณาคัดลอกรหัสแล้วกลับไปวางใน ASRS';},4000);
+ }catch(e){sending=false;sync();$('delivery').textContent='ส่งไม่ได้ กรุณาคัดลอกรหัสไปวางใน ASRS';}
 };
 window.addEventListener('message',e=>{
  if(e.origin!==target||e.source!==window.opener||e.data?.type!=='ASRS_STOCK_ACK18'||e.data?.nonce!==nonce)return;
@@ -101,8 +101,8 @@ $('copy').onclick=async()=>{
  try{await navigator.clipboard.writeText(code);$('delivery').textContent='คัดลอกแล้ว กลับไปวางใน ASRS';}
  catch(e){$('code').focus();$('code').select();$('delivery').textContent='เลือกรหัสแล้ว กดคัดลอกด้วยตนเอง';}
 };
-$('back').onclick=()=>{try{window.close();}catch(e){}$('delivery').textContent='หากแท็บไม่ปิด ให้สลับกลับไปที่แท็บ ASRS ด้วยตนเอง';};
-document.addEventListener('visibilitychange',()=>{if(document.hidden&&active)void stop();});
-window.addEventListener('pagehide',()=>{if(active)void stop();});
+$('back').onclick=()=>{closing=true;generation++;void stop();try{window.close();}catch(e){}$('delivery').textContent='หากแท็บไม่ปิด ให้สลับกลับไปที่แท็บ ASRS ด้วยตนเอง';};
+document.addEventListener('visibilitychange',()=>{if(document.hidden){generation++;if(active)void stop();}});
+window.addEventListener('pagehide',()=>{closing=true;generation++;if(active)void stop();});
 sync();
 </script></body></html>
